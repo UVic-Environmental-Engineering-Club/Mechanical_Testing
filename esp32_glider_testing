@@ -1,0 +1,432 @@
+#include "BluetoothSerial.h"
+
+BluetoothSerial SerialBT;
+
+// ===== Pin Definitions =====
+const int STEP_PIN = 26;      // Stepper
+const int DIR_PIN = 25;       // Stepper
+const int STEP_ENA_PIN = 999;  // Stepper
+const int KILL_PIN = 999;      // Kill button
+const int PUMP_ENA_PIN = 14;  // Pump
+const int PUMP_DIR_PIN = 27;  // Pump direction
+
+const int roll_dir_pin = 999;  // Roll motor
+const int roll_ENA_pin = 999;  // Roll motor
+
+
+// ===== Motion Settings =====
+const unsigned int STEP_DELAY_US = 800;
+bool fill = true;
+bool drain = false;  //Verify with wiring
+const unsigned int  KILL_DRAIN_TIME_MS = 65*1000;
+
+// ===== State =====
+bool menuPrinted = false;
+bool testRunning = false;
+volatile bool killTriggered = false;
+
+// ===== Forward Declarations =====
+void handleKill();
+void IRAM_ATTR killISR();
+
+
+
+void setup() {
+  Serial.begin(115200);
+  SerialBT.begin("ESP32_Glider");
+  pinMode(STEP_PIN, OUTPUT);
+  pinMode(DIR_PIN, OUTPUT);
+  pinMode(STEP_ENA_PIN, OUTPUT);
+  pinMode(PUMP_ENA_PIN, OUTPUT);
+  pinMode(PUMP_DIR_PIN, OUTPUT);
+  digitalWrite(STEP_ENA_PIN, HIGH);
+  digitalWrite(PUMP_ENA_PIN, LOW);
+
+  pinMode(KILL_PIN, INPUT_PULLUP);
+  attachInterrupt(KILL_PIN, killISR, FALLING);
+}
+
+void loop() {
+  // ===== Highest priority: kill switch =====
+  if (killTriggered) {
+    handleKill();
+  }
+  // ===== Print menu once =====
+  if (!menuPrinted && !testRunning) {
+    Printmenu();
+  }
+  // ===== Check for input =====
+  if (!testRunning && (Serial.available() || SerialBT.available())) {
+    String cmd;
+
+    if (Serial.available()) {
+      cmd = Serial.readStringUntil('\n');
+      cmd.trim();
+    } else {
+      cmd = SerialBT.readStringUntil('\n');
+      cmd.trim();
+    }
+
+    // Ignore empty input
+    if (cmd.length() == 0) return;
+
+    Serial.print("Command received: ");
+    Serial.println(cmd);
+    SerialBT.print("Command received: ");
+    SerialBT.println(cmd);
+
+    testRunning = true;
+
+    // ===== Handle commands using if/else =====
+    if (cmd == "1") {
+      Serial.println("\n=== Dive Test Settings ===");
+      SerialBT.println("\n=== Dive Test Settings ===");
+
+      int Dive_Time = readIntInput("Enter Dive Time (s):");
+      int Hold_Time = readIntInput("Enter Hold Time (s):");
+
+      test1(Dive_Time, Hold_Time);
+
+    } else if (cmd == "2") {
+    } else if (cmd == "3") {
+      Serial.println("\n=== Pitch Test Settings ===");
+      SerialBT.println("\n=== Pitch Test Settings ===");
+
+      int Pitch_Duration = readIntInput("Enter Pitch Move Duration (ms):");
+      int Hold_Time = readIntInput("Enter Hold Time (ms):");
+
+      test3(Pitch_Duration, Hold_Time);
+    } else if (cmd == "4") {
+      Serial.println("\n=== Pitch Test Settings ===");
+      SerialBT.println("\n=== Pitch Test Settings ===");
+
+      int Pitch_Duration = readIntInput("Enter Pitch Move Duration (ms):");
+      int Hold_Time_MS = readIntInput("Enter Hold Time (ms):");
+      int Fill_Time_MS = readIntInput("Enter Fill Time (ms):");
+
+      test4(Fill_Time_MS, Hold_Time_MS, Pitch_Duration);
+    } else if (cmd == "5") {
+      test5();
+    } else if (cmd == "K" || cmd == "k") {
+      Serial.println("SOFTWARE KILL RECEIVED");
+      SerialBT.println("SOFTWARE KILL RECEIVED");
+      killTriggered = true;
+    } else {
+      Serial.println("Invalid selection");
+      SerialBT.println("Invalid selection");
+    }
+
+    testRunning = false;
+    menuPrinted = false;  // reprint menu after test
+  }
+}
+
+//Dive test
+void test1(int Dive_Time, int Hold_Time) {
+  SerialBT.println("Dive Test Initiated, Diving in Two mintues.");
+  int Fill_Time_MS = Dive_Time * 1000;
+  int Hold_Time_MS = Hold_Time * 1000;
+  waitMs(120);  // Two mintue delay for positioning in lane
+
+  //fill ballast
+  SerialBT.println("Fill: ack");
+  RunPump(fill, Fill_Time_MS);
+  SerialBT.println("Fill: done");
+  //Hold at depth
+  SerialBT.println("Drain to nuetral: ack");
+  RunPump(drain, Fill_Time_MS / 2);
+  SerialBT.println("Drain to nuetral: done");
+  SerialBT.println("hold: ack");
+  waitMs(Hold_Time_MS);
+  SerialBT.println("hold: done");
+  //Drain Ballast
+  SerialBT.println("Drain: ack");
+  RunPump(drain, Fill_Time_MS / 2);
+  SerialBT.println("Drain: done");
+  //End Test
+}
+
+// Roll Test
+void test2() {
+  // Motor commands subject to change for wiring
+  // true = CW
+  // false = CCW
+
+  //fill ballast
+
+  //Hold at depth
+
+
+  //Roll to right
+  RunRoll(true, 250);  //Roll to right for quarter of second
+  //Hold
+  waitMs(50000);  // Wait 50s
+
+  //Roll to nuetral
+  RunRoll(false, 250);  //Roll back to nuet for quarter of second
+  //Hold
+  waitMs(50000);  // Wait 50s
+
+  //Roll to left
+  RunRoll(false, 250);  //Roll to left for quarter of second
+  //Hold
+  waitMs(50000);  // Wait 50s
+
+  //Roll to nuetral
+  RunRoll(true, 250);  //Roll back to nuet for quarter of second
+  //Hold
+  waitMs(50000);  // Wait 50
+
+  //Drain ballast
+
+  //End Test
+}
+// Pitch Test
+void test3(int Pitch_Duration, int Hold_Time) {
+  Serial.println("Pitch Test Running");
+  SerialBT.println("Pitch Test Running");
+
+  // Pitch forward
+  RunStepper(true, Pitch_Duration);
+  waitMs(Hold_Time);
+
+  // Pitch neutral
+  RunStepper(false, Pitch_Duration);
+  waitMs(Hold_Time);
+
+  // Pitch backward
+  RunStepper(false, Pitch_Duration);
+  waitMs(Hold_Time);
+
+  // Pitch neutral
+  RunStepper(true, Pitch_Duration);
+  waitMs(Hold_Time);
+  //End Test
+}
+void test4(int Fill_Time_MS, int Hold_Time_MS, int Pitch_Time_MS) {
+  // fill to dive depth
+  SerialBT.println("Fill: ack");
+  RunPump(fill, Fill_Time_MS);
+  SerialBT.println("Fill: done");
+
+  // Drain slightly to neutral
+  SerialBT.println("Drain to neutral: ack");
+  RunPump(drain, Fill_Time_MS / 2);
+  SerialBT.println("Drain to neutral: done");
+
+  // ===== Hold at depth =====
+  SerialBT.println("Hold at depth: ack");
+  waitMs(Hold_Time_MS);
+  SerialBT.println("Hold at depth: done");
+
+  // ===== Pitch forward =====
+  SerialBT.println("Pitch forward: ack");
+  RunStepper(true, Pitch_Time_MS);
+  SerialBT.println("Pitch forward: done");
+
+  // ===== Hold =====
+  SerialBT.println("Pitch hold: ack");
+  waitMs(Hold_Time_MS);
+  SerialBT.println("Pitch hold: done");
+
+  // ===== Pitch back to neutral =====
+  SerialBT.println("Pitch neutral: ack");
+  RunStepper(false, Pitch_Time_MS);
+  SerialBT.println("Pitch neutral: done");
+
+  // ===== Final drain =====
+  SerialBT.println("Drain: ack");
+  RunPump(drain, Fill_Time_MS / 2);
+  SerialBT.println("Drain: done");
+
+  // ===== End Test =====
+  SerialBT.println("Pitch + Dive Test: complete");
+}
+void test5() {
+  //placeholder
+}
+
+// =====================================================
+// MENU
+// =====================================================
+void Printmenu() {
+  Serial.println("\n=== GLIDER TEST MENU ===");
+  Serial.println("1 - Dive Test");
+  Serial.println("2 - Roll Test (not used)");
+  Serial.println("3 - Pitch Test");
+  Serial.println("4 - Combined Test");
+  Serial.println("5 - Test 5");
+  Serial.println("Enter choice (1-5):");
+
+  SerialBT.println("\n=== GLIDER TEST MENU ===");
+  SerialBT.println("1 - Dive Test");
+  SerialBT.println("2 - Roll Test(not used)");
+  SerialBT.println("3 - Pitch Test");
+  SerialBT.println("4 - Combined Test");
+  SerialBT.println("5 - Test 5");
+  SerialBT.println("Enter choice (1-5):");
+
+  menuPrinted = true;
+}
+
+
+// =====================================================
+// STEPPER
+// =====================================================
+void RunStepper(bool dir, unsigned long durationMs) {
+  digitalWrite(DIR_PIN, dir);
+  digitalWrite(STEP_ENA_PIN, LOW);
+  SerialBT.println("Command Excuted: ack");
+  unsigned long startTime = millis();
+  while (millis() - startTime < durationMs) {
+
+    if (killTriggered) {
+      handleKill();
+    }
+
+    digitalWrite(STEP_PIN, HIGH);
+    delayMicroseconds(STEP_DELAY_US);
+    digitalWrite(STEP_PIN, LOW);
+    delayMicroseconds(STEP_DELAY_US);
+  }
+  digitalWrite(STEP_ENA_PIN, HIGH);
+}
+
+// =====================================================
+// Pump
+// =====================================================
+void RunPump(bool dir, unsigned long durationMs) {
+  digitalWrite(PUMP_DIR_PIN, dir);
+
+  unsigned long startTime = millis();
+  SerialBT.println("Command Excuted: ack");
+  while (millis() - startTime < durationMs) {
+
+    if (killTriggered) {
+      handleKill();
+    }
+    digitalWrite(PUMP_ENA_PIN, HIGH);
+  }
+  digitalWrite(PUMP_ENA_PIN, LOW);
+}
+
+// =====================================================
+// Roll motor
+// Deprecated
+// =====================================================
+void RunRoll(bool dir, unsigned long durationMs) {
+  digitalWrite(roll_dir_pin, dir);
+  unsigned long startTime = millis();
+
+  while (millis() - startTime < durationMs) {
+
+    if (killTriggered) {
+      handleKill();
+    }
+
+    digitalWrite(roll_ENA_pin, HIGH);
+  }
+  digitalWrite(roll_ENA_pin, LOW);
+}
+
+// =====================================================
+// KILL HANDLER
+// =====================================================
+void handleKill() {
+  Serial.println("!!! KILL SWITCH TRIGGERED !!!");
+  Serial.println("DRAINING BALLAST");
+
+  SerialBT.println("!!! KILL SWITCH TRIGGERED !!!");
+  SerialBT.println("DRAINING BALLAST");
+
+  // --- Stop all motion outputs ---
+  digitalWrite(STEP_PIN, LOW);
+  digitalWrite(roll_ENA_pin, LOW);
+  digitalWrite(STEP_ENA_PIN, HIGH);
+  digitalWrite(PUMP_ENA_PIN, LOW);
+
+  // --- Drain ballast ---
+  unsigned long start = millis();
+  while (millis() - start < KILL_DRAIN_TIME_MS) {
+    digitalWrite(PUMP_DIR_PIN, drain);  // LOW = drain (confirm wiring)
+    digitalWrite(PUMP_ENA_PIN, HIGH);
+    delay(10);
+  }
+
+  digitalWrite(PUMP_ENA_PIN, LOW);
+
+  Serial.println("Kill sequence complete. Returning to menu.");
+  SerialBT.println("Kill sequence complete. Returning to menu.");
+
+  // --- Reset state ---
+  killTriggered = false;
+  testRunning = false;
+  menuPrinted = false;
+}
+
+// =====================================================
+// ISR
+// =====================================================
+void IRAM_ATTR killISR() {
+  killTriggered = true;
+}
+
+// =====================================================
+// ISR Safe delay
+// =====================================================
+void waitMs(unsigned long duration) {
+  unsigned long start = millis();
+  while (millis() - start < duration) {
+    if (killTriggered) {
+      handleKill();  // immediately exit if kill triggered
+    }
+  }
+}
+
+// =====================================================
+// Read helper
+// =====================================================
+int readIntInput(const char* prompt) {
+  String input;
+
+  Serial.println(prompt);
+  SerialBT.println(prompt);
+
+  while (true) {
+    if (Serial.available()) {
+      input = Serial.readStringUntil('\n');
+    } else if (SerialBT.available()) {
+      input = SerialBT.readStringUntil('\n');
+    } else {
+      delay(10);
+      continue;
+    }
+
+    input.trim();
+    if (input.length() == 0) continue;
+
+    // ---- reject non-integers ----
+    bool valid = true;
+    for (int i = 0; i < input.length(); i++) {
+      if (!isDigit(input[i]) && !(i == 0 && input[i] == '-')) {
+        valid = false;
+        break;
+      }
+    }
+
+    if (!valid) {
+      Serial.println("Invalid input (enter integer)");
+      SerialBT.println("Invalid input (enter integer)");
+      continue;
+    }
+
+    int value = input.toInt();
+
+    Serial.print("Received value: ");
+    Serial.println(value);
+    SerialBT.print("Received value: ");
+    SerialBT.println(value);
+
+    return value;
+  }
+}
